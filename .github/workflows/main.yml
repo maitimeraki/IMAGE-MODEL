@@ -1,0 +1,65 @@
+name: Docker Security Scan
+
+on:
+  push:
+    branches: [ main, develop ]
+  pull_request:
+    branches: [ main ]
+  schedule:
+    - cron: '0 0 * * 0'  # Weekly scans
+
+jobs:
+  security-scan:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      security-events: write
+    
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v4
+
+    - name: Run Trivy vulnerability scanner
+      uses: aquasecurity/trivy-action@master
+      with:
+        image-ref: '.'
+        format: 'sarif'
+        output: 'trivy-results.sarif'
+        severity: 'CRITICAL,HIGH'
+
+    - name: Upload Trivy scan results to GitHub Security tab
+      uses: github/codeql-action/upload-sarif@v3
+      with:
+        sarif_file: 'trivy-results.sarif'
+
+    - name: Run Hadolint for Dockerfile linting
+      uses: hadolint/hadolint-action@v3.1.0
+      id: hadolint
+      with:
+        dockerfile: ./Dockerfile
+        failure-threshold: warning
+
+    - name: Run Dockle for CIS benchmarks
+      uses: ghcr.io/goodwithtech/dockle-action@v1
+
+    - name: Build Docker image for testing
+      run: docker build -t myapp:test .
+
+    - name: Run Grype vulnerability scanner
+      uses: anchore/scan-action@v3
+      with:
+        image: "myapp:test"
+        fail-build: true
+        severity-cutoff: "high"
+
+    - name: Run Docker Bench Security
+      run: |
+        docker run --rm --net host --pid host --userns host --cap-add audit_control \
+          -e DOCKER_CONTENT_TRUST=1 \
+          -v /var/lib:/var/lib \
+          -v /var/run/docker.sock:/var/run/docker.sock:ro \
+          -v /usr/lib/systemd:/usr/lib/systemd \
+          -v /etc:/etc \
+          --label docker_bench_security \
+          docker/docker-bench-security > docker-bench-security-report.txt
+      if: always()
