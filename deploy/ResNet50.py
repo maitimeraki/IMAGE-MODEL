@@ -1,9 +1,12 @@
+from typing import Any
+from matplotlib.pyplot import axis
 import streamlit as st
 import tensorflow as tf
 import numpy as np
 from PIL import Image
 import plotly.express as px
 import plotly.graph_objects as go
+import asyncio
 
 # Page configuration
 st.set_page_config(
@@ -43,9 +46,9 @@ class CIFAR10Predictor:
         self.model = None
         self.class_names = ['airplane', 'automobile', 'bird', 'cat', 'deer', 
                            'dog', 'frog', 'horse', 'ship', 'truck']
-        self.input_size = (32, 32)
+        # self.input_size = (32, 32)
         
-    def load_model(self):
+    async def load_model(self):
         """Load the saved model"""
         try:
             self.model = tf.keras.models.load_model(self.model_path)
@@ -56,41 +59,47 @@ class CIFAR10Predictor:
             return False
     
     def preprocess_image(self, image):
+
+        import tensorflow as tf
+        # from tensorflow.keras.perprocessing import image as keras_image
         """Preprocess the image for prediction"""
         # Resize to 32x32 (CIFAR-10 input size)
-        image = image.resize(self.input_size)
+        # image = image.resize(self.input_size)
         
-        # Convert to array and normalize
-        image_array = np.array(image) / 255.0
+        # # Convert to array and normalize
+        # image_array = np.array(image) / 255.0
         
-        # Handle different image formats
-        if len(image_array.shape) == 2:  # Grayscale
-            image_array = np.stack([image_array] * 3, axis=-1)
-        elif image_array.shape[2] == 4:  # RGBA to RGB
-            image_array = image_array[:, :, :3]
+        # # Handle different image formats
+        # if len(image_array.shape) == 2:  # Grayscale
+        #     image_array = np.stack([image_array] * 3, axis=-1)
+        # elif image_array.shape[2] == 4:  # RGBA to RGB
+        #     image_array = image_array[:, :, :3]
         
-        # Add batch dimension
-        image_array = np.expand_dims(image_array, axis=0)
-        
-        return image_array
+        # # Add batch dimension
+        # image_array = np.expand_dims(image_array, axis=0)
+        img =  tf.keras.preprocessing.image.load_img(image, target_size=(224,224))
+        img_array =  tf.keras.preprocessing.image.img_to_array(img)
+        img_array = np.expand_dims(img_array, axis = 0)  # Create batch axis
+        img_array =  tf.keras.applications.resnet50.preprocess_input(img_array)
+        return img_array
     
-    def predict(self, image):
+    def predict(self, image)-> tuple[Any, Any, Any]:
         """Make prediction on the image"""
         if self.model is None:
             st.error("Model not loaded!")
-            return None, None
+            return None, None, None
         
         # Preprocess image
         processed_image = self.preprocess_image(image)
         
         # Make prediction
         predictions = self.model.predict(processed_image, verbose=0)
-        predicted_class = np.argmax(predictions[0])
+        predicted_class =  np.argmax(predictions[0])
         confidence = np.max(predictions[0])
         
-        return predicted_class, confidence, predictions[0]
+        return predicted_class, confidence, predictions
 
-def main():
+async def main():
     # Header
     st.markdown('<h1 class="main-header">🖼️ CIFAR-10 Image Classifier</h1>', 
                 unsafe_allow_html=True)
@@ -127,6 +136,7 @@ def main():
     
     with col1:
         st.subheader("📤 Upload Image")
+        import tempfile
         
         # File uploader
         uploaded_file = st.file_uploader(
@@ -134,6 +144,7 @@ def main():
             type=['jpg', 'jpeg', 'png', 'bmp'],
             help="Upload an image to classify"
         )
+            
         
         # Or use sample images
         st.markdown("---")
@@ -163,7 +174,8 @@ def main():
         
         # Load model (only once)
         if 'model_loaded' not in st.session_state:
-            if predictor.load_model():
+            loaded = await predictor.load_model()
+            if loaded:
                 st.session_state.model_loaded = True
                 st.session_state.predictor = predictor
             else:
@@ -175,9 +187,16 @@ def main():
         # Display prediction results
         if uploaded_file is not None:
             # Load and display image
-            image = Image.open(uploaded_file)
+            # image = Image.open(uploaded_file)
+            with tempfile.NamedTemporaryFile(delete=False) as tmp_file:
+                tmp_file.write(uploaded_file.read())
+                tmp_file_path = tmp_file.name
+            
+            st.success(f"File temporarily saved as: {tmp_file_path}")
+            st.caption("⚠️ This file will be deleted when the app stops")
             
             with col1:
+                image = Image.open(tmp_file_path)
                 st.image(image, caption="Uploaded Image", use_column_width=True)
                 
                 # Image info
@@ -188,7 +207,7 @@ def main():
             with col2:
                 # Make prediction
                 with st.spinner("🔄 Analyzing image..."):
-                    predicted_class, confidence, all_predictions = predictor.predict(image)
+                    predicted_class, confidence, predictions = predictor.predict(tmp_file_path)
                 
                 if predicted_class is not None:
                     # Display main prediction
@@ -230,13 +249,17 @@ def main():
                     
                     colors = ['#4ecdc4' if i == predicted_class else '#ff6b6b' 
                              for i in range(len(predictor.class_names))]
+                    if len(predictions.shape)>1:
+                        predictions = predictions.flatten() # or predictions[0]
+                    else:
+                        predictions = predictions
                     
                     fig.add_trace(go.Bar(
-                        x=all_predictions,
+                        x=predictions if len(predictions.shape) == 1 else predictions[0],
                         y=predictor.class_names,
                         orientation='h',
                         marker_color=colors,
-                        text=[f'{score:.2%}' for score in all_predictions],
+                         text=[f'{score:.2%}' for score in (predictions if len(predictions.shape) == 1 else predictions[0])],
                         textposition='auto',
                     ))
                     
@@ -281,4 +304,5 @@ def main():
     )
 
 if __name__ == "__main__":
-    main()
+    asyncio.run(main())
+    # main() --- IGNORE ---
